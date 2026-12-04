@@ -1,98 +1,96 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# AguaFix API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+API de reportes de fugas de agua en la vía pública. NestJS recibe los reportes, PostgreSQL conserva sus datos, S3 almacena las fotografías y el servicio de correo avisa a mantenimiento. El frontend puede registrar usuarios, iniciar sesión, consultar reportes y enviar fotografías.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Ejecutar tu rama en Windows
 
-## Description
+Usa Node.js 22 actualizado y Docker Desktop con contenedores Linux. En PowerShell, desde la carpeta que contiene `package.json`, crea el archivo local **solo la primera vez**.
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
-
-```bash
-$ npm install
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
 ```
 
-## Compile and run the project
+| Variables | Valor para desarrollo |
+| --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_NAME` | Con la API en tu PC y PostgreSQL en Docker, usa `localhost`, `5432`, `postgres`, `leaksdb`. |
+| `DB_PASSWORD` | Contraseña propia. Si ya tienes un volumen de PostgreSQL, debe coincidir con la contraseña vigente del usuario de esa base. |
+| `MAILER_SERVICE`, `MAILER_USER`, `MAILER_TOKEN` | Para Gmail usa `gmail`, la cuenta remitente y una contraseña de aplicación vigente. |
+| `MAINTENANCE_EMAIL` | Buzón autorizado para recibir el aviso de prueba. |
+| `AWS_REGION`, `AWS_BUCKET` | Región y nombre exactos del bucket de pruebas autorizado. En producción I4 suministra el bucket creado por Terraform. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | En local puedes descomentar ambas y usar un par vigente, o usar un perfil del SDK. Para un par temporal incluye `AWS_SESSION_TOKEN`. En EC2 omite las tres variables para usar el rol de la instancia. |
 
-```bash
-# development
-$ npm run start
+El backend actual no consume `MAPBOX_TOKEN`. Conserva el archivo `.env` únicamente en tu equipo. Con Docker Desktop iniciado, ejecuta:
 
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+```powershell
+npm ci
+docker compose up -d --wait postgres
+npm run migration:run
+npm run build
+npm test -- --runInBand
+npm run start:dev
 ```
 
-## Run tests
+Con Nest en ejecución, abre otra terminal en esta carpeta y corre `npm run test:e2e -- --runInBand`. Esta suite consulta el servidor activo en el puerto 3000. Para otro puerto, ajusta `E2E_BASE_URL` a la raíz de tu API local.
 
-```bash
-# unit tests
-$ npm run test
+Abre `http://localhost:3000/` y `http://localhost:3000/api/reports`. Si el frontend usa Vite en el puerto 5173, configura su URL base como `http://localhost:3000/api`. CORS permite cualquier origen y los métodos GET, POST y PATCH. El navegador puede enviar la consulta previa OPTIONS automáticamente.
 
-# e2e tests
-$ npm run test:e2e
+El compose completo usa la imagen publicada. Para comprobar esa imagen *después del merge*, detén Nest con Ctrl+C y ejecuta `docker compose pull api migrations` y `docker compose up -d`. El compose configura `DB_HOST=postgres` para los contenedores.
 
-# test coverage
-$ npm run test:cov
+## Contrato para el frontend
+
+| Método y ruta | Qué enviar | Respuesta correcta | Errores habituales |
+| --- | --- | --- | --- |
+| GET `/` | Sin cuerpo | 200. Estado de la API y versión. | Un 404 en el dominio puede indicar que sigue activa una imagen antigua. |
+| POST `/api/auth/register` | JSON con `name`, `email`, `password` (mín. 8) y opcionalmente `isNotificationEnabled` (booleano). | 201. Usuario con ID y preferencia de notificación, por defecto verdadera. | 400 si el correo tiene formato inválido, la contraseña es corta o se envía un campo extra. Usa un correo nuevo para cada prueba de alta. |
+| POST `/api/auth/login` | JSON con `email` y `password`. | 201. El mismo formato de usuario. El login actual no emite token ni cookie. | 400 con `Credenciales inválidas` si falla la autenticación. |
+| GET `/api/users` | Sin cuerpo | 200. Arreglo por ID ascendente con `id`, `name`, `email` e `isNotificationEnabled`. | Un arreglo vacío es válido. |
+| POST `/api/reports` | Multipart con `address`, `description`, `severity` (`low`, `medium` o `high`), `reporterPhone` como texto y archivo `photo` de tipo imagen. | 201. Reporte con `photoUrl` e `isResolved: false`. | 400 por foto ausente, formato no aceptado o severidad inválida. 413 si excede 5 MiB. |
+| GET `/api/reports` | Sin cuerpo | 200. Arreglo de reportes ordenados por `createdAt`, del más reciente al más antiguo. | Puede devolver `[]`. Reportes anteriores a la migración de fotos pueden tener `photoUrl: null`. |
+| PATCH `/api/reports/:id/resolve` | Multipart con archivo `repairPhoto` de tipo imagen, hasta 5 MiB. | 200. Reporte con `isResolved: true` y `repairPhotoUrl`. | 400 por ID no numérico o foto ausente. 404 si envías foto para un ID inexistente. 413 por tamaño. |
+
+Envía los campos de los DTO tal como aparecen en la tabla. Por ejemplo, `confirmPassword` genera 400 en registro. Con `fetch` y `FormData`, deja que el navegador construya el encabezado multipart con su separador.
+
+**GET /**
+
+```json
+{"name":"AguaFix API","status":"ok","version":"1.0.0"}
 ```
 
-## Deployment
+**Registro o login**
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+```json
+{"id":1,"name":"Ana","email":"ana@example.org","isNotificationEnabled":true}
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+**Reporte recién creado** (valores ilustrativos)
 
-## Resources
+```json
+{
+  "id": 7,
+  "address": "Calle Río 12",
+  "description": "Fuga frente al parque",
+  "severity": "high",
+  "reporterPhone": "0000000000",
+  "isResolved": false,
+  "photoUrl": "https://bucket-ejemplo.s3.us-east-1.amazonaws.com/reports/ejemplo.jpg",
+  "repairPhotoUrl": null,
+  "createdAt": "2026-12-01T16:00:00.000Z"
+}
+```
 
-Check out a few resources that may come in handy when working with NestJS:
+**Login rechazado**
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+```json
+{"message":"Credenciales inválidas","error":"Bad Request","statusCode":400}
+```
 
-## Support
+## Publicación y dominio
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+Al llegar un cambio a `main`, el job `build-and-push` ejecuta el Dockerfile y publica `aaronmartinezg/aguafix-api:latest`. I3 administra los secretos existentes `DOCKER_USER` y `DOCKER_PASSWORD`. Cuando I2 integre el segundo job, Actions hará el despliegue por SSH con el compose de I4 en `/opt/aguafix`. I3 e I4 aportan la EC2, el rol IAM, el bucket y el dominio. En la app, `AWS_REGION` y `AWS_BUCKET` siguen siendo obligatorias.
 
-## Stay in touch
+**URL pública:** pendiente de que I4 confirme el hostname. I3 obtiene la URL real con `terraform output -raw api_url` en el repositorio de infraestructura. Abre esa raíz para consultar la versión y agrega `/api` al dominio para la base del frontend, sin duplicar la barra. La instancia se elimina al finalizar la demostración.
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- [Imagen en Docker Hub](https://hub.docker.com/r/aaronmartinezg/aguafix-api)
+- [Infraestructura](https://github.com/aguafix-equipoAaron/aguafix-infra)
+- [Frontend](https://github.com/aguafix-equipoAaron/aguafix-front)

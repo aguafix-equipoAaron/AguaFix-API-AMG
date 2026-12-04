@@ -20,6 +20,13 @@ export class UsersService {
     return safeUser;
   }
 
+  findAll(): Promise<Omit<User, 'password'>[]> {
+    return this.userRepository.find({
+      select: { id: true, name: true, email: true, isNotificationEnabled: true },
+      order: { id: 'ASC' },
+    });
+  }
+
   findByEmail(email: string): Promise<User | null> {
     return this.userRepository.findOneBy({ email });
   }

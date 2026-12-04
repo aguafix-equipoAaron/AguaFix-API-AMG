@@ -15,8 +15,12 @@ describe('AppController', () => {
   });
 
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
+    it('returns the API name, status and version', () => {
+      expect(appController.getStatus()).toEqual({
+        name: 'AguaFix API',
+        status: 'ok',
+        version: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      });
     });
   });
 });
