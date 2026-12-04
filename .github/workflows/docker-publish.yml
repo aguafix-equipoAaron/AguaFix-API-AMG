@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Comprobar la configuración de SSH
+      - name: Comprobar configuración de despliegue SSH
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
@@ -55,12 +55,21 @@ jobs:
             echo '::error::I3 debe configurar EC2_HOST y EC2_SSH_KEY en los secrets del repositorio.'
             exit 1
           fi
-          if [[ ! "$EC2_SSH_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]; then
-            echo '::error::I3 debe configurar la variable EC2_SSH_FINGERPRINT con la huella SHA256 verificada del servidor.'
+          if [[ "$EC2_HOST" == *"://"* || "$EC2_HOST" == *"/"* || "$EC2_HOST" =~ [[:space:]] ]]; then
+            echo '::error::EC2_HOST debe contener únicamente el hostname o IP del servidor, sin http:// ni rutas.'
             exit 1
           fi
+          if [[ -n "$EC2_SSH_FINGERPRINT" ]]; then
+            if [[ ! "$EC2_SSH_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}=?$ ]]; then
+              echo '::error::La variable EC2_SSH_FINGERPRINT no tiene un formato válido SHA256:...'
+              exit 1
+            fi
+            echo 'Verificación estricta de identidad SSH habilitada mediante EC2_SSH_FINGERPRINT.'
+          else
+            echo '::notice::EC2_SSH_FINGERPRINT no configurada; se continúa sin huella fija para admitir recreación dinámica de EC2 con Terraform.'
+          fi
 
-      - name: Actualizar contenedores y verificar disponibilidad por SSH
+      - name: Desplegar en EC2 y comprobar servicios por SSH
         # Release v1.2.5: https://github.com/appleboy/ssh-action/releases/tag/v1.2.5
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
         with:
@@ -84,16 +93,16 @@ jobs:
             echo 'Actualizando los servicios y ejecutando las migraciones'
             docker compose up -d
 
-            migrations_id=$(docker compose ps -a -q migrations)
+            migrations_id=$(docker compose ps -a -q migrations | head -n 1)
             test -n "$migrations_id"
             test "$(docker inspect --format '{{.State.Status}}' "$migrations_id")" = exited
             test "$(docker inspect --format '{{.State.ExitCode}}' "$migrations_id")" = 0
 
-            echo 'Comprobando Postgres y la API durante un máximo de dos minutos'
+            echo 'Comprobando Postgres y la API durante un máximo de un minuto'
             disponible=false
-            for intento in $(seq 1 24); do
-              postgres_id=$(docker compose ps -q postgres)
-              api_id=$(docker compose ps -q api)
+            for intento in $(seq 1 30); do
+              postgres_id=$(docker compose ps -q postgres | head -n 1)
+              api_id=$(docker compose ps -q api | head -n 1)
               if [ -n "$postgres_id" ] && [ -n "$api_id" ] &&
                 [ "$(docker inspect --format '{{.State.Health.Status}}' "$postgres_id")" = healthy ] &&
                 [ "$(docker inspect --format '{{.State.Running}}' "$api_id")" = true ] &&
@@ -120,5 +129,20 @@ jobs:
 
             echo 'Limpiando imágenes antiguas después de verificar el despliegue'
             docker image prune -f
-            echo 'Despliegue comprobado: migraciones exitosas, Postgres saludable y API disponible.'
+            echo 'Despliegue comprobado en EC2: migraciones exitosas, Postgres saludable y API activa.'
             DEPLOY
+
+      - name: Verificar disponibilidad pública de la API
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          set -euo pipefail
+          for intento in $(seq 1 12); do
+            if respuesta=$(curl --fail --silent --connect-timeout 5 --max-time 10 "http://${EC2_HOST}/") &&
+              printf '%s' "$respuesta" | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if isinstance(d, dict) and d.get("status") == "ok" and print("API pública operativa: %s (status=%s, version=%s)" % (d.get("name", "AguaFix"), d.get("status"), d.get("version", "desconocida"))) is None else 1)' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::La API no respondió públicamente con status=ok por HTTP tras el despliegue.'
+          exit 1
