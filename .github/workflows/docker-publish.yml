@@ -1,12 +1,21 @@
-name: Build & Push Docker Image
+name: Publicar imagen y desplegar AguaFix
 
 on:
   push:
     branches:
       - main
 
+permissions:
+  contents: read
+
+# Serializa también la publicación: ambos jobs comparten la etiqueta latest.
+concurrency:
+  group: aguafix-produccion
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
+    name: Construir y publicar en Docker Hub
     runs-on: ubuntu-latest
 
     env:
@@ -16,11 +25,100 @@ jobs:
       - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Login en Docker Hub
-        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USER }}" --password-stdin
+      - name: Autenticarse en Docker Hub
+        env:
+          DOCKER_USER: ${{ secrets.DOCKER_USER }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: printf '%s' "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USER" --password-stdin
 
       - name: Construir imagen
-        run: docker build -t $IMAGE:latest .
+        run: docker build -t "$IMAGE:latest" .
 
-      - name: Publicar imagen
-        run: docker push $IMAGE:latest
+      - name: Publicar imagen en Docker Hub
+        run: docker push "$IMAGE:latest"
+
+  deploy:
+    name: Desplegar y comprobar la API en EC2
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Comprobar la configuración de SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_SSH_FINGERPRINT: ${{ vars.EC2_SSH_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EC2_HOST" || -z "$EC2_SSH_KEY" ]]; then
+            echo '::error::I3 debe configurar EC2_HOST y EC2_SSH_KEY en los secrets del repositorio.'
+            exit 1
+          fi
+          if [[ ! "$EC2_SSH_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]; then
+            echo '::error::I3 debe configurar la variable EC2_SSH_FINGERPRINT con la huella SHA256 verificada del servidor.'
+            exit 1
+          fi
+
+      - name: Actualizar contenedores y verificar disponibilidad por SSH
+        # Release v1.2.5: https://github.com/appleboy/ssh-action/releases/tag/v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          fingerprint: ${{ vars.EC2_SSH_FINGERPRINT }}
+          version: '1.8.2'
+          timeout: 30s
+          command_timeout: 10m
+          script: |
+            bash -seuo pipefail <<'DEPLOY'
+            cd /opt/aguafix
+            test -r compose.yaml
+            test -r .env
+            docker compose version
+            docker info >/dev/null
+
+            echo 'Descargando las imágenes publicadas'
+            docker compose pull
+            echo 'Actualizando los servicios y ejecutando las migraciones'
+            docker compose up -d
+
+            migrations_id=$(docker compose ps -a -q migrations)
+            test -n "$migrations_id"
+            test "$(docker inspect --format '{{.State.Status}}' "$migrations_id")" = exited
+            test "$(docker inspect --format '{{.State.ExitCode}}' "$migrations_id")" = 0
+
+            echo 'Comprobando Postgres y la API durante un máximo de dos minutos'
+            disponible=false
+            for intento in $(seq 1 24); do
+              postgres_id=$(docker compose ps -q postgres)
+              api_id=$(docker compose ps -q api)
+              if [ -n "$postgres_id" ] && [ -n "$api_id" ] &&
+                [ "$(docker inspect --format '{{.State.Health.Status}}' "$postgres_id")" = healthy ] &&
+                [ "$(docker inspect --format '{{.State.Running}}' "$api_id")" = true ] &&
+                curl --noproxy '*' --fail --silent --show-error --connect-timeout 2 --max-time 3 http://127.0.0.1/ |
+                  docker compose exec -T api node -e '
+                    let body = "";
+                    process.stdin.on("data", chunk => body += chunk);
+                    process.stdin.on("end", () => {
+                      try {
+                        if (JSON.parse(body).status !== "ok") process.exit(1);
+                      } catch { process.exit(1); }
+                    });
+                  '; then
+                disponible=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$disponible" != true ]; then
+              echo 'ERROR: la API no alcanzó un estado saludable.' >&2
+              docker compose ps -a
+              exit 1
+            fi
+
+            echo 'Limpiando imágenes antiguas después de verificar el despliegue'
+            docker image prune -f
+            echo 'Despliegue comprobado: migraciones exitosas, Postgres saludable y API disponible.'
+            DEPLOY
