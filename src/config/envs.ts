@@ -13,6 +13,7 @@ export const envs = {
   MAINTENANCE_EMAIL: env.get('MAINTENANCE_EMAIL').required().asString(),
   AWS_REGION: env.get('AWS_REGION').required().asString(),
   AWS_BUCKET: env.get('AWS_BUCKET').required().asString(),
-  AWS_ACCESS_KEY_ID: env.get('AWS_ACCESS_KEY_ID').required().asString(),
-  AWS_SECRET_ACCESS_KEY: env.get('AWS_SECRET_ACCESS_KEY').required().asString(),
+  AWS_ACCESS_KEY_ID: env.get('AWS_ACCESS_KEY_ID').asString(),
+  AWS_SECRET_ACCESS_KEY: env.get('AWS_SECRET_ACCESS_KEY').asString(),
+  AWS_SESSION_TOKEN: env.get('AWS_SESSION_TOKEN').asString(),
 };

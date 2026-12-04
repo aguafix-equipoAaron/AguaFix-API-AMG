@@ -8,10 +8,15 @@ import { envs } from '../config/envs';
 export class StorageService {
   private readonly s3 = new S3Client({
     region: envs.AWS_REGION,
-    credentials: {
-      accessKeyId: envs.AWS_ACCESS_KEY_ID,
-      secretAccessKey: envs.AWS_SECRET_ACCESS_KEY,
-    },
+    ...(envs.AWS_ACCESS_KEY_ID && envs.AWS_SECRET_ACCESS_KEY
+      ? {
+          credentials: {
+            accessKeyId: envs.AWS_ACCESS_KEY_ID,
+            secretAccessKey: envs.AWS_SECRET_ACCESS_KEY,
+            sessionToken: envs.AWS_SESSION_TOKEN,
+          },
+        }
+      : {}),
   });
 
   async uploadFile(file: Express.Multer.File, folder: string): Promise<string> {
